@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-service
+  namespace: my-project
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: my-service
+          securityContext:
+            readOnlyRootFilesystem: true

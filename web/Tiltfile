@@ -1,0 +1,27 @@
+# Local Kubernetes dev loop for my-project.
+# Exact-prod container + live_update file sync via direct k3d image import (no local registry).
+
+allow_k8s_contexts('k3d-my-project-dev')
+docker_prune_settings(disable=True)
+
+custom_build(
+    ref='my-project.example.com/my-service',
+    command='${CONTAINER_CLI:-docker} build -t "$EXPECTED_REF" apps/my-service && k3d image import --cluster my-project-dev --mode direct "$EXPECTED_REF"',
+    deps=['apps/my-service'],
+    disable_push=True,
+    skips_local_docker=True,
+    live_update=[
+        fall_back_on(['apps/my-service/Dockerfile', 'apps/my-service/nginx.conf']),
+        sync('apps/my-service/public', '/srv/www'),
+    ],
+)
+
+k8s_yaml(kustomize('deploy/k8s/overlays/dev'))
+
+k8s_resource(
+    'my-service',
+    labels=['apps'],
+    links=[
+        link('http://my-project.localhost:8080', 'my-project (Traefik Ingress)'),
+    ],
+)

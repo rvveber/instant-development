@@ -1,0 +1,13 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: my-project
+  namespace: my-project
+  annotations:
+    # TODO: match your cluster's cert-manager ClusterIssuer (or remove if TLS is terminated upstream)
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  tls:
+    - hosts:
+        - my-project.example.com
+      secretName: my-project-tls

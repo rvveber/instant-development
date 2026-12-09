@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Nix / direnv
+.direnv/
+result
+
+# Local Kubernetes state
+.kube/
+*.local.yaml
+
+# Dependencies & build output
+node_modules/
+dist/
+build/
+coverage/
+
+# OS & temporary files
+.DS_Store
+*.log
+*.pid

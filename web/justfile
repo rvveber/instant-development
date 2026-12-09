@@ -1,0 +1,152 @@
+set shell := ["bash", "-e", "-u", "-o", "pipefail", "-c"]
+
+# --- Variables --------------------------------------------------------------
+
+CLUSTER_NAME := "my-project-dev"
+NAMESPACE    := "my-project"
+K3D_CONFIG   := justfile_directory() / "deploy/k8s/k3d.yaml"
+COMPOSE_FILE := justfile_directory() / "deploy/compose/compose.yaml"
+
+export KUBECONFIG := justfile_directory() / ".kube/config"
+
+# --- Default Task -----------------------------------------------------------
+
+# List available recipes when running `just` without arguments.
+@_default: _check-nix-shell
+    just --list
+
+# --- Development Tasks ------------------------------------------------------
+
+# Initialize the local k3d cluster, Traefik Ingress, and isolated kubeconfig.
+init: _check-requirements
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p .kube
+    if ! k3d cluster list -o json | jq -e --arg name "{{CLUSTER_NAME}}" 'any(.[]; .name == $name)' >/dev/null; then
+        k3d cluster create --config "{{K3D_CONFIG}}"
+    else
+        k3d cluster start "{{CLUSTER_NAME}}" >/dev/null 2>&1 || true
+    fi
+    k3d kubeconfig get "{{CLUSTER_NAME}}" > "$KUBECONFIG"
+    chmod 600 "$KUBECONFIG"
+    kubectl config use-context "k3d-{{CLUSTER_NAME}}" >/dev/null
+    echo "[init] Waiting for Traefik Ingress controller..."
+    for _ in $(seq 1 60); do
+        if kubectl -n kube-system get deploy traefik >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+    kubectl -n kube-system wait --for=condition=available deploy/traefik --timeout=120s >/dev/null
+    echo "[init] Cluster '{{CLUSTER_NAME}}' ready."
+
+# Start the live-reloading local Kubernetes dev loop (Tilt).
+start *args: init
+    tilt up {{args}}
+
+# Stop the local Kubernetes cluster (preserves cluster state).
+stop: _check-requirements
+    k3d cluster stop "{{CLUSTER_NAME}}"
+
+# Show running Kubernetes resources in the project namespace.
+status: _check-nix-shell
+    kubectl -n "{{NAMESPACE}}" get all,ingress
+
+# Stream pod logs. Optionally filter by service name (e.g. `just logs my-service`).
+logs service="": _check-nix-shell
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -n "{{service}}" ]; then
+        kubectl -n "{{NAMESPACE}}" logs -l "app.kubernetes.io/name={{service}}" -f
+    else
+        kubectl -n "{{NAMESPACE}}" logs -l "app.kubernetes.io/part-of={{NAMESPACE}}" --prefix -f
+    fi
+
+# Run fast deterministic manifest checks (Kustomize + kubeconform + Compose).
+check: _check-nix-shell
+    kustomize build deploy/k8s/overlays/dev | kubeconform -strict -summary
+    kustomize build deploy/k8s/overlays/prod | kubeconform -strict -summary
+    docker-compose -f "{{COMPOSE_FILE}}" config -q
+
+# One-shot live build, deploy, and readiness smoke test on the local cluster.
+smoke: init
+    tilt ci
+    @just _print-service-help
+
+# Wipe the local Kubernetes cluster, kubeconfig, and local caches.
+reset: _check-requirements
+    k3d cluster delete "{{CLUSTER_NAME}}" || true
+    rm -f "$KUBECONFIG"
+    @echo "[reset] Removed cluster '{{CLUSTER_NAME}}' and local kubeconfig."
+
+# --- Internal Checks & Helpers ----------------------------------------------
+
+_check-requirements: _check-nix-shell _check-container-runtime _check-rootless-cgroup
+
+_check-nix-shell:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${IN_NIX_SHELL:-}" ]; then
+        echo "❌ USER_ERROR: Not running inside the Nix development shell." >&2
+        echo "" >&2
+        echo "Enter it first:" >&2
+        echo "    direnv allow   # or: nix develop" >&2
+        exit 1
+    fi
+
+_check-container-runtime:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${CONTAINER_CLI:-}" ]; then
+        echo "❌ USER_ERROR: Neither 'docker' nor 'podman' CLI was found in this shell." >&2
+        echo "Install Docker or Podman on the host and ensure its socket is running." >&2
+        exit 1
+    fi
+    read -r -a cli <<< "$CONTAINER_CLI"
+    if ! runtime_error="$("${cli[@]}" info 2>&1 >/dev/null)"; then
+        echo "❌ USER_ERROR: Container daemon not reachable via '${CONTAINER_CLI}' (DOCKER_HOST=${DOCKER_HOST:-<default>}):" >&2
+        echo "$runtime_error" >&2
+        exit 1
+    fi
+
+_check-rootless-cgroup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    is_rootless=false
+    if [[ "${DOCKER_SOCK:-}" == /run/user/* ]]; then
+        is_rootless=true
+    elif [ -n "${CONTAINER_CLI:-}" ]; then
+        read -r -a cli <<< "$CONTAINER_CLI"
+        if "${cli[@]}" info 2>/dev/null | grep -qiE 'rootless.*true|name=rootless'; then
+            is_rootless=true
+        fi
+    fi
+    cgroup_file="/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers"
+    if [ ! -r "$cgroup_file" ] && [ -r /proc/self/cgroup ]; then
+        cgroup_rel="$(awk -F: '$1 == "0" { print $3; exit }' /proc/self/cgroup)"
+        if [ -n "$cgroup_rel" ]; then
+            cgroup_file="/sys/fs/cgroup${cgroup_rel}/cgroup.controllers"
+        fi
+    fi
+    if [ "$is_rootless" = true ] && [ -r "$cgroup_file" ] && ! grep -qw cpuset "$cgroup_file"; then
+        echo "❌ USER_ERROR: Rootless Docker/Podman requires cgroup v2 'cpuset' delegation for k3s/k3d." >&2
+        echo "Current user controllers: $(cat "$cgroup_file")" >&2
+        echo "" >&2
+        echo "On NixOS, add to your system config and rebuild/re-login:" >&2
+        echo '    systemd.services."user@".serviceConfig.Delegate = "cpu cpuset io memory pids";' >&2
+        echo "" >&2
+        echo "On other systemd Linux distros, add /etc/systemd/system/user@.service.d/delegate.conf:" >&2
+        echo "    [Service]" >&2
+        echo "    Delegate=cpu cpuset io memory pids" >&2
+        echo "" >&2
+        echo "On non-systemd Linux (OpenRC, runit, etc.), delegate 'cpuset' via your cgroup manager" >&2
+        echo "(e.g., pam_cgfs / elogind) or enable '+cpuset' in the parent cgroup.subtree_control." >&2
+        exit 1
+    fi
+
+_print-service-help:
+    @printf '\n╭──────────────────────────────────────────────────────────╮\n'
+    @printf '   Local services are available at:\n\n'
+    @printf '   my-project ➜ http://my-project.localhost:8080\n'
+    @printf '   Tilt UI    ➜ http://localhost:10350\n'
+    @printf '╰──────────────────────────────────────────────────────────╯\n\n'
