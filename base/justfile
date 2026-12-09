@@ -1,0 +1,48 @@
+set shell := ["bash", "-e", "-u", "-o", "pipefail", "-c"]
+
+# --- Default Task -----------------------------------------------------------
+
+# List available recipes when running `just` without arguments.
+@_default: _check-nix-shell
+    just --list
+
+# --- Development Tasks ------------------------------------------------------
+
+# Idempotent project initialization (dependencies, local config).
+init: _check-requirements
+    @echo "[init] Done."
+
+# Start the development workflow.
+start *args: init
+    @echo "[start] TODO: configure the 'start' recipe in justfile."
+
+# Run fast deterministic checks (lint, format, typecheck, unit tests).
+check: _check-nix-shell
+    @echo "[check] TODO: configure the 'check' recipe in justfile."
+
+# Run the test suite (with optional filter arguments).
+test *args: _check-nix-shell
+    @echo "[test] TODO: configure the 'test' recipe in justfile."
+
+# Build project artifacts.
+build: _check-nix-shell
+    @echo "[build] TODO: configure the 'build' recipe in justfile."
+
+# Wipe local caches and runtime state without touching git files.
+reset:
+    @echo "[reset] Done."
+
+# --- Internal Checks --------------------------------------------------------
+
+_check-requirements: _check-nix-shell
+
+_check-nix-shell:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${IN_NIX_SHELL:-}" ]; then
+        echo "❌ USER_ERROR: Not running inside the Nix development shell." >&2
+        echo "" >&2
+        echo "Enter it first:" >&2
+        echo "    direnv allow   # or: nix develop" >&2
+        exit 1
+    fi

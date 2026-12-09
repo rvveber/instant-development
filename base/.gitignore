@@ -1,0 +1,16 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Nix / direnv
+.direnv/
+result
+
+# Build & test output
+# TODO: add language-specific build, cache, and coverage paths here
+
+# OS & temporary files
+.DS_Store
+*.log
+*.pid
