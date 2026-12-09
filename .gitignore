@@ -1,0 +1,13 @@
+# Nix / direnv (when testing templates in-place)
+.direnv/
+result
+base/flake.lock
+web/flake.lock
+
+# Local Kubernetes state (when testing templates in-place)
+.kube/
+
+# OS & temporary files
+.DS_Store
+*.log
+*.pid
